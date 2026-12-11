@@ -36,7 +36,19 @@ fn the_unit_norm_stays_finite() {
 
 #[test]
 fn processes_long_silence_and_sound_after_it() {
+    // with no limit, the model skips the silence
+    processes_long_silence_and_sound_after_it_at(100.);
+}
+
+#[test]
+fn processes_long_silence_and_sound_after_it_at_a_limit() {
+    // at a limit, the model runs through the silence
+    processes_long_silence_and_sound_after_it_at(12.);
+}
+
+fn processes_long_silence_and_sound_after_it_at(atten_lim: f32) {
     let mut df = DfTract::default();
+    df.set_atten_lim(atten_lim);
     let mut enh = Array2::zeros((1, df.hop_size));
     let silence = Array2::zeros((1, df.hop_size));
     flushed(|| {

@@ -554,8 +554,9 @@ impl DfTract {
         } else {
             self.skip_counter = 0;
         }
-        // not at a limit of 0 dB: the output is the input then, however quiet
-        if self.skip_counter > 5 && self.attenuates() {
+        // only with no limit: at a limit a quiet frame is noise like any other and falls by the
+        // limit, so at 0 dB the output is the input, however quiet
+        if self.skip_counter > 5 && self.atten_lim.is_none() {
             enh.fill(0.);
             return Ok(-15.);
         }

@@ -156,3 +156,27 @@ fn passes_quiet_input_at_a_limit_of_0_db() {
         assert!((x - y).abs() < 1e-7, "{x} against {y}");
     }
 }
+
+#[test]
+fn lowers_quiet_input_by_a_finite_limit() {
+    // below the level of the silence skip (-70 dBFS) too, a limit holds: every frame taken as
+    // noise alone, the output is the input 12 dB down, delayed, not muted
+    let mut df = DfTract::default();
+    df.set_atten_lim(12.);
+    df.min_db_thresh = 40.;
+    let gain = 10f32.powf(-12. / 20.);
+    let delay = df.delay();
+    let input: Vec<f32> = (0..30 * 480)
+        .map(|n| 1e-4 * (n as f32 * 0.05).sin())
+        .collect();
+    let mut output = Vec::<f32>::new();
+    let mut enh = Array2::<f32>::zeros((1, 480));
+    for frame in input.as_chunks::<480>().0 {
+        let noisy = Array2::from_shape_vec((1, 480), frame.to_vec()).unwrap();
+        df.process(noisy.view(), enh.view_mut()).unwrap();
+        output.extend(enh.iter());
+    }
+    for (x, y) in input.iter().zip(&output[delay..]).skip(960) {
+        assert!((gain * x - y).abs() < 1e-7, "{x} at the limit against {y}");
+    }
+}
