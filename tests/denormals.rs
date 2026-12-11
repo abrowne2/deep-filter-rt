@@ -42,7 +42,8 @@ fn processes_long_silence_and_sound_after_it() {
 
 #[test]
 fn processes_long_silence_and_sound_after_it_at_a_limit() {
-    // at a limit, the model runs through the silence
+    // at a limit, the silence takes the near-silence branch: the model runs on its first five
+    // frames, and from the sixth the noisy spectrum passes at the limit
     processes_long_silence_and_sound_after_it_at(12.);
 }
 

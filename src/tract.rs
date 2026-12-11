@@ -137,9 +137,10 @@ pub type TractModel = TypedSimpleState;
 
 /// An encoder input: its features are written in place before each run, and it goes to the
 /// encoder without a copy. The encoder lets go of its inputs when a run succeeds, so by the next
-/// frame the buffer holds the only reference again and [`Arc::make_mut`] writes it in place. Its clone copies the tensor: a shared one would let two clones of a
-/// [`DfTract`] write their features into one buffer, and two running at once on two threads would
-/// each encode the other's.
+/// frame the buffer holds the only reference again and [`Arc::make_mut`] writes it in place. Its
+/// clone copies the tensor: a shared one would let two clones of a [`DfTract`] write their
+/// features into one buffer, and two running at once on two threads would each encode the
+/// other's.
 struct FeatureBuffer(Arc<Tensor>);
 
 impl FeatureBuffer {
