@@ -58,13 +58,16 @@ filter runs DeepFilterNet3 through it.
     helpers wrote through pointers taken from shared references, which is undefined behavior:
     `tvalue_to_array_view_mut` built a mutable view from a `TValue`'s read-only data pointer, and
     `as_slice_mut_complex` cast `as_ptr` of a mutable slice. `FeatureBuffer` holds its
-    `Arc<Tensor>` and writes through `Arc::get_mut`, the encoder having let go of its inputs when
-    its run ended, and `as_slice_mut_complex` takes `as_mut_ptr`. `tvalue_to_array_view_mut`, which
-    nothing else used, is gone.
--   `src/tract.rs` mutes quiet input only with no attenuation limit. After 5 frames below −70 dBFS
-    upstream's `process` skipped the model and put out zeros at any limit but 0 dB, so room tone at
-    a limit fell to digital silence instead of by the limit. At a limit the model now runs on and
-    a quiet frame falls by the limit like any other noise. `tests/model.rs` gains
+    `Arc<Tensor>` and writes through `Arc::make_mut`: in place once the encoder has let go of its
+    inputs at the end of a run, and to a copy after a run that failed kept them, so the instance
+    runs on. `as_slice_mut_complex` takes `as_mut_ptr`. `tvalue_to_array_view_mut`, which nothing
+    else used, is gone.
+-   `src/tract.rs` mutes near-silence only with no attenuation limit. After 5 frames below
+    −70 dBFS upstream's `process` skipped the model and put out zeros at any limit but 0 dB, so room
+    tone at a limit fell to digital silence instead of by the limit. At a limit it now skips the
+    model as before but puts out the delayed noisy spectrum at the limit, as the 0 dB bypass does
+    at 1, so near-silence falls by exactly the limit; running the model on it instead would lower
+    it far less, since the model takes noise that quiet for nearly clean. `tests/model.rs` gains
     `lowers_quiet_input_by_a_finite_limit`, and `tests/denormals.rs` runs its long silence at a
     limit too.
 -   `README.md` opens with a note pointing here, and its note on the silence skip says when it

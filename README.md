@@ -2,7 +2,7 @@
 
 > **A fork.** This is `deep-filter-rt` 0.2.0 with upstream's history: it builds on Rust 1.93, logs
 > less on the audio path, keeps clones running at once on several threads apart, writes its
-> buffers without undefined behavior, and holds an attenuation limit on quiet input.
+> buffers without undefined behavior, and holds an attenuation limit on near-silence.
 > [NOTICE.md](NOTICE.md#this-fork) lists the changes. Upstream is
 > <https://gitlab.com/chpio/voice-filter>.
 
@@ -45,10 +45,10 @@ Two variants for more than plain noise suppression:
 
 An instance does either `analyze` or `process`/`process_with`, they share its state.
 
-With no attenuation limit, after 5 frames of digital silence (below −70 dBFS) `process` skips the
-model and puts out zeros, so a muted microphone costs next to nothing. At a limit the model runs on,
-and a quiet frame falls by the limit like any other noise; at 0 dB the output is the input. Either
-way it stays finite with denormals flushed to zero, as real-time hosts run it.
+After 5 frames of digital silence (below −70 dBFS) `process` skips the model, so a muted
+microphone costs next to nothing: with no attenuation limit it puts out zeros, at a limit the input
+at the limit, delayed (at 0 dB the input itself). It stays finite with denormals flushed to zero,
+as real-time hosts run it.
 
 Debug builds run the model about 10 times slower than release builds. The feature `timings` logs
 the processing time per frame.
