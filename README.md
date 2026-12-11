@@ -1,8 +1,9 @@
 # deep-filter-rt
 
-> **A fork.** This is `deep-filter-rt` 0.2.0 with upstream's history, building on Rust 1.93,
-> logging less on the audio path, and with clones that run at once on several threads kept
-> apart. [NOTICE.md](NOTICE.md#this-fork) lists the changes. Upstream is
+> **A fork.** This is `deep-filter-rt` 0.2.0 with upstream's history: it builds on Rust 1.93, logs
+> less on the audio path, keeps clones running at once on several threads apart, writes its
+> buffers without undefined behavior, and holds an attenuation limit on quiet input.
+> [NOTICE.md](NOTICE.md#this-fork) lists the changes. Upstream is
 > <https://gitlab.com/chpio/voice-filter>.
 
 **Real-time noise suppression with [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet),

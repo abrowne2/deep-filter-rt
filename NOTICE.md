@@ -54,6 +54,20 @@ filter runs DeepFilterNet3 through it.
     denoising into another's. The `FeatureBuffer` wrapper's clone copies its tensor.
     `tests/clone.rs` is new: it runs two clones in lockstep on two threads against each alone, and
     fails on the published crate wherever the two threads run at the same time.
--   `README.md` opens with a note pointing here.
+-   `src/tract.rs` writes the encoder's inputs and the spectra through exclusive borrows. Two
+    helpers wrote through pointers taken from shared references, which is undefined behavior:
+    `tvalue_to_array_view_mut` built a mutable view from a `TValue`'s read-only data pointer, and
+    `as_slice_mut_complex` cast `as_ptr` of a mutable slice. `FeatureBuffer` holds its
+    `Arc<Tensor>` and writes through `Arc::get_mut`, the encoder having let go of its inputs when
+    its run ended, and `as_slice_mut_complex` takes `as_mut_ptr`. `tvalue_to_array_view_mut`, which
+    nothing else used, is gone.
+-   `src/tract.rs` mutes quiet input only with no attenuation limit. After 5 frames below −70 dBFS
+    upstream's `process` skipped the model and put out zeros at any limit but 0 dB, so room tone at
+    a limit fell to digital silence instead of by the limit. At a limit the model now runs on and
+    a quiet frame falls by the limit like any other noise. `tests/model.rs` gains
+    `lowers_quiet_input_by_a_finite_limit`, and `tests/denormals.rs` runs its long silence at a
+    limit too.
+-   `README.md` opens with a note pointing here, and its note on the silence skip says when it
+    applies.
 
 Every other source, test and model file is unchanged.
