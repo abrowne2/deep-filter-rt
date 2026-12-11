@@ -135,6 +135,18 @@ impl Default for RuntimeParams {
 
 pub type TractModel = TypedSimpleState;
 
+/// An encoder input, written in place before each run through [`tvalue_to_array_view_mut`] and
+/// handed to the encoder without a copy. Its clone copies the tensor: a [`TValue`] clone shares
+/// it, so two clones of a [`DfTract`] would write their features into one buffer, and two running
+/// at once on two threads would each encode the other's.
+struct FeatureBuffer(TValue);
+
+impl Clone for FeatureBuffer {
+    fn clone(&self) -> Self {
+        Self(TValue::from(Tensor::clone(&self.0)))
+    }
+}
+
 #[derive(Clone)]
 pub struct DfTract {
     enc: TractModel,
@@ -162,10 +174,10 @@ pub struct DfTract {
     pub atten_lim: Option<f32>,
     pub df_states: Vec<DFState>,
     pub spec_buf: Tensor, // Real-valued spectrogram buffer of shape [n_ch, 1, 1, n_freqs, 2]
-    erb_buf: TValue,      // Real-valued ERB feature buffer of shape [n_ch, 1, 1, n_erb]
+    erb_buf: FeatureBuffer, // Real-valued ERB feature buffer of shape [n_ch, 1, 1, n_erb]
     // Complex spectrum for DF as the encoder takes it, of shape [n_ch, 2, 1, nb_df]: the real
     // parts first, then the imaginary ones
-    cplx_buf: TValue,
+    cplx_buf: FeatureBuffer,
     rolling_spec_buf_y: VecDeque<Tensor>, // Enhanced stage 1 spec buf
     rolling_spec_buf_x: VecDeque<Tensor>, // Noisy spec buf
     skip_counter: usize, // Increment when wanting to skip processing due to low RMS
@@ -242,12 +254,12 @@ impl DfTract {
         let spec_shape = [1, 1, 1, n_freqs, 2];
         let spec_buf = unsafe { Tensor::uninitialized_dt(f32::datum_type(), &spec_shape)? };
         let apply_spec_buf = spec_buf.clone();
-        let erb_buf = TValue::from(unsafe {
+        let erb_buf = FeatureBuffer(TValue::from(unsafe {
             Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, 1, nb_erb])?
-        });
-        let cplx_buf = TValue::from(unsafe {
+        }));
+        let cplx_buf = FeatureBuffer(TValue::from(unsafe {
             Tensor::uninitialized_dt(f32::datum_type(), &[1, 2, 1, nb_df])?
-        });
+        }));
 
         let model_type = config.section(Some("train")).unwrap().get("model").unwrap();
         let lookahead = match model_type {
@@ -386,8 +398,8 @@ impl DfTract {
         self.apply_states = (0..ch).map(|_| self.new_state()).collect();
         self.apply_spec_buf = Tensor::zero::<f32>(&spec_shape)?;
         self.spec_buf = Tensor::zero::<f32>(&spec_shape)?;
-        self.erb_buf = TValue::from(Tensor::zero::<f32>(&[ch, 1, 1, self.nb_erb])?);
-        self.cplx_buf = TValue::from(Tensor::zero::<f32>(&[ch, 2, 1, self.nb_df])?);
+        self.erb_buf = FeatureBuffer(TValue::from(Tensor::zero::<f32>(&[ch, 1, 1, self.nb_erb])?));
+        self.cplx_buf = FeatureBuffer(TValue::from(Tensor::zero::<f32>(&[ch, 2, 1, self.nb_df])?));
 
         Ok(())
     }
@@ -468,8 +480,8 @@ impl DfTract {
         let spec = spec_view(&self.spec_buf, self.spec_buf.shape()[0], self.n_freqs)?;
         for (nsy_ch, mut erb_ch, mut cplx_ch, state) in izip!(
             spec.outer_iter(),
-            tvalue_to_array_view_mut(&mut self.erb_buf).axis_iter_mut(Axis(0)),
-            tvalue_to_array_view_mut(&mut self.cplx_buf).axis_iter_mut(Axis(0)),
+            tvalue_to_array_view_mut(&mut self.erb_buf.0).axis_iter_mut(Axis(0)),
+            tvalue_to_array_view_mut(&mut self.cplx_buf.0).axis_iter_mut(Axis(0)),
             self.df_states.iter_mut()
         ) {
             let nsy_ch = nsy_ch.to_slice().unwrap();
@@ -484,7 +496,7 @@ impl DfTract {
         }
         let mut outputs = self
             .enc
-            .run(tvec!(self.erb_buf.clone(), self.cplx_buf.clone()))?;
+            .run(tvec!(self.erb_buf.0.clone(), self.cplx_buf.0.clone()))?;
         let lsnr = *outputs
             .pop()
             .unwrap()
