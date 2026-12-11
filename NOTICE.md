@@ -27,3 +27,33 @@ weights are licensed like the code, as upstream's README states since commit
 - the inline unit tests are replaced by `tests/model.rs`
 
 The changes after this are in the history of the repository.
+
+## This fork
+
+This repository is `deep-filter-rt` 0.2.0 (upstream commit
+`99c79084e0c28140f135d0ebac1e7dd0cfe49912`, `crates/deep-filter-rt` of
+<https://gitlab.com/chpio/voice-filter>), its history split out of upstream's repository, with the
+changes below as commits on top. Sequence's trick-player depends on it: its `AudioDenoise` audio
+filter runs DeepFilterNet3 through it.
+
+-   `Cargo.toml` is the published manifest's own values written out (upstream inherits them from
+    its workspace), with `rust-version` declared as 1.93 instead of 1.96. 1.96 was upstream's
+    toolchain at release, not a requirement: the crate builds and passes its own tests on 1.93.1,
+    the toolchain trick-player pins, and Cargo refuses a dependency declaring a newer one.
+    `.gitignore` is new.
+-   `src/tract.rs` logs less on the audio path. `DfTract::process_with` no longer warns of
+    possible clipping, which it did for every 10 ms frame peaking at full scale, so hot dialogue
+    flooded the host's log from its render thread. `DfTract::new` and `DfTract::set_atten_lim`
+    note a limit below 0.01 dB at debug level rather than warning: a host sets 0 dB for a
+    deliberate pass-through.
+-   `src/tract.rs` gives each clone of a `DfTract` its own encoder inputs. The derived clone shared
+    the two feature tensors `DfTract::process_with` writes in place before each encoder run, so
+    every clone of one model wrote its features into the same two buffers, and two clones running
+    at once on two threads each encoded the other's. A host that clones one built model for each of
+    several streams, and renders streams on different threads at the same time, mixed one stream's
+    denoising into another's. The `FeatureBuffer` wrapper's clone copies its tensor.
+    `tests/clone.rs` is new: it runs two clones in lockstep on two threads against each alone, and
+    fails on the published crate wherever the two threads run at the same time.
+-   `README.md` opens with a note pointing here.
+
+Every other source, test and model file is unchanged.
