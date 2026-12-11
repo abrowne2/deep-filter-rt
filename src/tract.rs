@@ -135,6 +135,17 @@ impl Default for RuntimeParams {
 
 pub type TractModel = TypedSimpleState;
 
+/// How far [`DfTract::prime`] takes a frame into the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prime {
+    /// The transform and the features' normalization: the state that settles slowest, over
+    /// seconds, at under 1% of a processed frame's cost.
+    Normalization,
+    /// The normalization and the encoder, whose recurrent state decides what is speech: a little
+    /// under half the cost of a frame that runs both decoders.
+    Encoder,
+}
+
 /// An encoder input: its features are written in place before each run, and it goes to the
 /// encoder without a copy. The encoder lets go of its inputs when a run succeeds, so by the next
 /// frame the buffer holds the only reference again and [`Arc::make_mut`] writes it in place. Its
@@ -492,10 +503,74 @@ impl DfTract {
         Ok(lsnr)
     }
 
-    /// Runs the encoder on the spectrum in `self.spec_buf`: computes its features into the
-    /// encoder's inputs and runs it. Returns the local SNR estimate and the other outputs in their
-    /// order (`e0` to `e3`, the embedding and `c0`, so the last comes off first).
-    fn encode(&mut self) -> Result<(f32, TVec<TValue>)> {
+    /// Takes a frame of `noisy` into the model's state as [`Self::process`] would, without its
+    /// output: through the features' normalization alone, or that and the encoder, as `through`
+    /// says, never the decoders or the synthesis. For a start that should land near where an
+    /// uninterrupted run would be, as after a seek: run the earliest frames through the
+    /// normalization, which settles over seconds, the later ones through the encoder too, and
+    /// [`Self::process`] the last ones before the output is used, for the decoders' and the
+    /// synthesis' own state.
+    pub fn prime(&mut self, noisy: ArrayView2<f32>, through: Prime) -> Result<()> {
+        debug_assert_eq!(noisy.len_of(Axis(1)), self.hop_size);
+        let quiet = self.count_quiet(noisy);
+        if quiet && self.atten_lim.is_none() {
+            return Ok(());
+        }
+        self.push_spectra(noisy, None)?;
+        if quiet || !self.attenuates() {
+            return Ok(());
+        }
+        match through {
+            Prime::Normalization => self.normalize_features(),
+            Prime::Encoder => self.encode().map(|_| ()),
+        }
+    }
+
+    /// Counts a near-silent frame of `noisy` (below -70 dBFS RMS), and returns whether enough
+    /// of them came in a row, more than five, for the model to skip it.
+    fn count_quiet(&mut self, noisy: ArrayView2<f32>) -> bool {
+        let e = noisy.iter().fold(0f32, |acc, x| acc + x.powi(2));
+        let rms = e / noisy.len() as f32;
+        if rms < 1e-7 {
+            self.skip_counter += 1;
+        } else {
+            self.skip_counter = 0;
+        }
+        self.skip_counter > 5
+    }
+
+    /// Analyzes a frame of `noisy` into `self.spec_buf` and onto the rolling spectrum buffers,
+    /// the oldest frames taking the newest spectrum, so the buffers don't allocate; with `apply`,
+    /// the rolling buffers take its spectrum instead.
+    fn push_spectra(
+        &mut self,
+        noisy: ArrayView2<f32>,
+        apply: Option<ArrayView2<f32>>,
+    ) -> Result<()> {
+        let mut spec_y = self.rolling_spec_buf_y.pop_front().unwrap();
+        let mut spec_x = self.rolling_spec_buf_x.pop_front().unwrap();
+        analysis(&mut self.df_states, noisy, &mut self.spec_buf, self.n_freqs)?;
+        if let Some(apply) = apply {
+            analysis(
+                &mut self.apply_states,
+                apply,
+                &mut self.apply_spec_buf,
+                self.n_freqs,
+            )?;
+            copy_tensor(&self.apply_spec_buf, &mut spec_y)?;
+            copy_tensor(&self.apply_spec_buf, &mut spec_x)?;
+        } else {
+            copy_tensor(&self.spec_buf, &mut spec_y)?;
+            copy_tensor(&self.spec_buf, &mut spec_x)?;
+        }
+        self.rolling_spec_buf_y.push_back(spec_y);
+        self.rolling_spec_buf_x.push_back(spec_x);
+        Ok(())
+    }
+
+    /// Computes the features of the spectrum in `self.spec_buf` into the encoder's inputs,
+    /// moving the normalization's states on by the frame.
+    fn normalize_features(&mut self) -> Result<()> {
         let spec = spec_view(&self.spec_buf, self.spec_buf.shape()[0], self.n_freqs)?;
         let mut erb = self.erb_buf.view_mut()?;
         let mut cplx = self.cplx_buf.view_mut()?;
@@ -515,6 +590,14 @@ impl DfTract {
                 cplx_ch.as_slice_mut().unwrap(),
             );
         }
+        Ok(())
+    }
+
+    /// Runs the encoder on the spectrum in `self.spec_buf`: computes its features into the
+    /// encoder's inputs and runs it. Returns the local SNR estimate and the other outputs in their
+    /// order (`e0` to `e3`, the embedding and `c0`, so the last comes off first).
+    fn encode(&mut self) -> Result<(f32, TVec<TValue>)> {
+        self.normalize_features()?;
         let mut outputs = self
             .enc
             .run(tvec!(self.erb_buf.value(), self.cplx_buf.value()))?;
@@ -546,40 +629,15 @@ impl DfTract {
         debug_assert_eq!(noisy.len_of(Axis(0)), enh.len_of(Axis(0)));
         debug_assert_eq!(noisy.len_of(Axis(1)), enh.len_of(Axis(1)));
         debug_assert_eq!(noisy.len_of(Axis(1)), self.hop_size);
-        let e = noisy.iter().fold(0f32, |acc, x| acc + x.powi(2));
-        let rms = e / noisy.len() as f32;
-        if rms < 1e-7 {
-            self.skip_counter += 1;
-        } else {
-            self.skip_counter = 0;
-        }
         // near-silence: with no limit it is muted, at a limit it falls by the limit (below)
-        let quiet = self.skip_counter > 5;
+        let quiet = self.count_quiet(noisy);
         if quiet && self.atten_lim.is_none() {
             enh.fill(0.);
             return Ok(-15.);
         }
         // Signal model: y = f(s + n) = f(x)
-        // the oldest frames get the newest spectrum, so the buffers don't allocate
-        let mut spec_y = self.rolling_spec_buf_y.pop_front().unwrap();
-        let mut spec_x = self.rolling_spec_buf_x.pop_front().unwrap();
         let (ch, n_freqs) = (self.ch, self.n_freqs);
-        analysis(&mut self.df_states, noisy, &mut self.spec_buf, n_freqs)?;
-        if let Some(apply) = apply {
-            analysis(
-                &mut self.apply_states,
-                apply,
-                &mut self.apply_spec_buf,
-                n_freqs,
-            )?;
-            copy_tensor(&self.apply_spec_buf, &mut spec_y)?;
-            copy_tensor(&self.apply_spec_buf, &mut spec_x)?;
-        } else {
-            copy_tensor(&self.spec_buf, &mut spec_y)?;
-            copy_tensor(&self.spec_buf, &mut spec_x)?;
-        }
-        self.rolling_spec_buf_y.push_back(spec_y);
-        self.rolling_spec_buf_x.push_back(spec_x);
+        self.push_spectra(noisy, apply)?;
         if !self.attenuates() {
             // the noisy spectrum, as far back as the enhanced one would be, so the delay stays
             let spec_noisy = spec_view(&self.rolling_spec_buf_x[self.noisy_index()], ch, n_freqs)?;
@@ -1034,5 +1092,42 @@ pub fn as_arrayview_complex<'a>(
     unsafe {
         let ptr = buffer.as_ptr() as *mut Complex32;
         ArrayViewD::from_shape_ptr(shape, ptr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priming_the_normalization_moves_it_as_processing_does() {
+        let mut processed = DfTract::default();
+        let mut primed = processed.clone();
+        let hop = processed.hop_size;
+        let mut enh = Array2::zeros((1, hop));
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for frame in 0..100 {
+            let noisy = Array2::from_shape_fn((1, hop), |(_, i)| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                // louder over the second half, so the states move
+                let level = if frame < 50 { 0.01 } else { 0.1 };
+                level * ((state >> 40) as f32 / (1u64 << 24) as f32 - 0.5)
+                    + (i as f32 * 0.05).sin() * level
+            });
+            processed.process(noisy.view(), enh.view_mut()).unwrap();
+            primed.prime(noisy.view(), Prime::Normalization).unwrap();
+        }
+        let (a, b) = (&processed.df_states[0], &primed.df_states[0]);
+        assert_eq!(a.mean_norm_state, b.mean_norm_state);
+        assert_eq!(a.unit_norm_state, b.unit_norm_state);
+        for (a, b) in processed
+            .rolling_spec_buf_x
+            .iter()
+            .zip(&primed.rolling_spec_buf_x)
+        {
+            assert_eq!(plain(a).unwrap(), plain(b).unwrap());
+        }
     }
 }

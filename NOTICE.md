@@ -70,6 +70,18 @@ filter runs DeepFilterNet3 through it.
     it far less, since the model takes noise that quiet for nearly clean. `tests/model.rs` gains
     `lowers_quiet_input_by_a_finite_limit`, and `tests/denormals.rs` runs its long silence at a
     limit too.
+-   `src/tract.rs` can prime a model. `DfTract::prime` takes a frame into the model's state as
+    `process` would, without its output, through the features' normalization alone or that and
+    the encoder (`Prime`), never the decoders or the synthesis. A host that starts a stream partway
+    through, as after a seek, primes it with earlier input to land near where an uninterrupted run
+    would be. The normalization settles over seconds and costs under 1% of a processed frame; the
+    encoder, whose recurrent state decides what is speech, a little under half of a frame that
+    runs both decoders. `process_with`
+    shares its near-silence count and its rolling spectra with `prime`, and the encoder's run its
+    feature normalization, with no change in what it computes. `tests/prime.rs` is new: an
+    encoder primed over a stretch gives the local SNR of one that processed it from the next frame
+    on, and a unit test in `src/tract.rs` checks the normalization primed over a stretch is the
+    processed one's.
 -   `README.md` opens with a note pointing here, and its note on the silence skip says when it
     applies.
 
