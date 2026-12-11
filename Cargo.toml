@@ -11,6 +11,21 @@ license = "MIT OR Apache-2.0"
 repository = "https://gitlab.com/chpio/voice-filter"
 categories = ["multimedia::audio", "science"]
 keywords = ["audio", "noise-suppression", "deepfilternet", "denoising", "speech"]
+include = [
+    "/src/**/*",
+    "/tests/**/*",
+    "/models/**/*",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/NOTICE.md",
+    "/LICENSE",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
+
+# rust-ini's library is named `ini`, cargo-machete takes it for unused
+[package.metadata.cargo-machete]
+ignored = ["rust-ini"]
 
 [features]
 # logs the processing time per frame
