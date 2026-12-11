@@ -554,9 +554,9 @@ impl DfTract {
         } else {
             self.skip_counter = 0;
         }
-        // only with no limit: at a limit a quiet frame is noise like any other and falls by the
-        // limit, so at 0 dB the output is the input, however quiet
-        if self.skip_counter > 5 && self.atten_lim.is_none() {
+        // near-silence: with no limit it is muted, at a limit it falls by the limit (below)
+        let quiet = self.skip_counter > 5;
+        if quiet && self.atten_lim.is_none() {
             enh.fill(0.);
             return Ok(-15.);
         }
@@ -586,6 +586,17 @@ impl DfTract {
             let spec_noisy = spec_view(&self.rolling_spec_buf_x[self.noisy_index()], ch, n_freqs)?;
             synthesis(&mut self.df_states, spec_noisy, &mut enh);
             return Ok(35.);
+        }
+        if let (true, Some(lim)) = (quiet, self.atten_lim) {
+            // near-silence at a limit is taken as noise alone without running the model: the
+            // noisy spectrum at the limit, as far back as the enhanced one would be, so it falls
+            // by exactly the limit and the delay stays
+            let noisy_index = self.noisy_index();
+            copy_tensor(&self.rolling_spec_buf_x[noisy_index], &mut self.spec_buf)?;
+            let mut spec = spec_view_mut(&mut self.spec_buf, ch, n_freqs)?;
+            spec.map_inplace(|x| *x *= lim);
+            synthesis(&mut self.df_states, spec.view(), &mut enh);
+            return Ok(-15.);
         }
 
         let (lsnr, gains, coefs) = self.process_raw()?;
