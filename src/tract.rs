@@ -135,15 +135,35 @@ impl Default for RuntimeParams {
 
 pub type TractModel = TypedSimpleState;
 
-/// An encoder input, written in place before each run through [`tvalue_to_array_view_mut`] and
-/// handed to the encoder without a copy. Its clone copies the tensor: a [`TValue`] clone shares
-/// it, so two clones of a [`DfTract`] would write their features into one buffer, and two running
-/// at once on two threads would each encode the other's.
-struct FeatureBuffer(TValue);
+/// An encoder input: its features are written in place before each run, and it goes to the
+/// encoder without a copy. The encoder lets go of its inputs when a run ends, so by the next frame
+/// the buffer holds the only reference again and the features are written through
+/// [`Arc::get_mut`]. Its clone copies the tensor: a shared one would let two clones of a
+/// [`DfTract`] write their features into one buffer, and two running at once on two threads would
+/// each encode the other's.
+struct FeatureBuffer(Arc<Tensor>);
+
+impl FeatureBuffer {
+    fn new(tensor: Tensor) -> Self {
+        Self(Arc::new(tensor))
+    }
+
+    /// The features, to write; an error if the encoder still holds them.
+    fn view_mut(&mut self) -> Result<ArrayViewMutD<'_, f32>> {
+        Arc::get_mut(&mut self.0)
+            .context("the encoder still holds its input")?
+            .to_plain_array_view_mut::<f32>()
+    }
+
+    /// The features as the encoder's input, sharing the buffer.
+    fn value(&self) -> TValue {
+        TValue::from_const(Arc::clone(&self.0))
+    }
+}
 
 impl Clone for FeatureBuffer {
     fn clone(&self) -> Self {
-        Self(TValue::from(Tensor::clone(&self.0)))
+        Self::new(Tensor::clone(&self.0))
     }
 }
 
@@ -254,12 +274,12 @@ impl DfTract {
         let spec_shape = [1, 1, 1, n_freqs, 2];
         let spec_buf = unsafe { Tensor::uninitialized_dt(f32::datum_type(), &spec_shape)? };
         let apply_spec_buf = spec_buf.clone();
-        let erb_buf = FeatureBuffer(TValue::from(unsafe {
+        let erb_buf = FeatureBuffer::new(unsafe {
             Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, 1, nb_erb])?
-        }));
-        let cplx_buf = FeatureBuffer(TValue::from(unsafe {
+        });
+        let cplx_buf = FeatureBuffer::new(unsafe {
             Tensor::uninitialized_dt(f32::datum_type(), &[1, 2, 1, nb_df])?
-        }));
+        });
 
         let model_type = config.section(Some("train")).unwrap().get("model").unwrap();
         let lookahead = match model_type {
@@ -398,8 +418,8 @@ impl DfTract {
         self.apply_states = (0..ch).map(|_| self.new_state()).collect();
         self.apply_spec_buf = Tensor::zero::<f32>(&spec_shape)?;
         self.spec_buf = Tensor::zero::<f32>(&spec_shape)?;
-        self.erb_buf = FeatureBuffer(TValue::from(Tensor::zero::<f32>(&[ch, 1, 1, self.nb_erb])?));
-        self.cplx_buf = FeatureBuffer(TValue::from(Tensor::zero::<f32>(&[ch, 2, 1, self.nb_df])?));
+        self.erb_buf = FeatureBuffer::new(Tensor::zero::<f32>(&[ch, 1, 1, self.nb_erb])?);
+        self.cplx_buf = FeatureBuffer::new(Tensor::zero::<f32>(&[ch, 2, 1, self.nb_df])?);
 
         Ok(())
     }
@@ -478,10 +498,12 @@ impl DfTract {
     /// order (`e0` to `e3`, the embedding and `c0`, so the last comes off first).
     fn encode(&mut self) -> Result<(f32, TVec<TValue>)> {
         let spec = spec_view(&self.spec_buf, self.spec_buf.shape()[0], self.n_freqs)?;
+        let mut erb = self.erb_buf.view_mut()?;
+        let mut cplx = self.cplx_buf.view_mut()?;
         for (nsy_ch, mut erb_ch, mut cplx_ch, state) in izip!(
             spec.outer_iter(),
-            tvalue_to_array_view_mut(&mut self.erb_buf.0).axis_iter_mut(Axis(0)),
-            tvalue_to_array_view_mut(&mut self.cplx_buf.0).axis_iter_mut(Axis(0)),
+            erb.axis_iter_mut(Axis(0)),
+            cplx.axis_iter_mut(Axis(0)),
             self.df_states.iter_mut()
         ) {
             let nsy_ch = nsy_ch.to_slice().unwrap();
@@ -496,7 +518,7 @@ impl DfTract {
         }
         let mut outputs = self
             .enc
-            .run(tvec!(self.erb_buf.0.clone(), self.cplx_buf.0.clone()))?;
+            .run(tvec!(self.erb_buf.value(), self.cplx_buf.value()))?;
         let lsnr = *outputs
             .pop()
             .unwrap()
@@ -984,10 +1006,9 @@ pub fn as_slice_complex(buffer: &[f32]) -> &[Complex32] {
     }
 }
 
-#[allow(clippy::needless_pass_by_ref_mut)]
 pub fn as_slice_mut_complex(buffer: &mut [f32]) -> &mut [Complex32] {
     unsafe {
-        let ptr = buffer.as_ptr() as *mut Complex32;
+        let ptr = buffer.as_mut_ptr() as *mut Complex32;
         let len = buffer.len();
         std::slice::from_raw_parts_mut(ptr, len / 2)
     }
@@ -1003,7 +1024,4 @@ pub fn as_arrayview_complex<'a>(
         let ptr = buffer.as_ptr() as *mut Complex32;
         ArrayViewD::from_shape_ptr(shape, ptr)
     }
-}
-pub fn tvalue_to_array_view_mut(x: &mut TValue) -> ArrayViewMutD<'_, f32> {
-    unsafe { ArrayViewMutD::from_shape_ptr(x.shape(), x.as_ptr_unchecked::<f32>() as *mut f32) }
 }
