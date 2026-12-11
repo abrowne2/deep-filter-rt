@@ -136,9 +136,8 @@ impl Default for RuntimeParams {
 pub type TractModel = TypedSimpleState;
 
 /// An encoder input: its features are written in place before each run, and it goes to the
-/// encoder without a copy. The encoder lets go of its inputs when a run ends, so by the next frame
-/// the buffer holds the only reference again and the features are written through
-/// [`Arc::get_mut`]. Its clone copies the tensor: a shared one would let two clones of a
+/// encoder without a copy. The encoder lets go of its inputs when a run succeeds, so by the next
+/// frame the buffer holds the only reference again and [`Arc::make_mut`] writes it in place. Its clone copies the tensor: a shared one would let two clones of a
 /// [`DfTract`] write their features into one buffer, and two running at once on two threads would
 /// each encode the other's.
 struct FeatureBuffer(Arc<Tensor>);
@@ -148,11 +147,10 @@ impl FeatureBuffer {
         Self(Arc::new(tensor))
     }
 
-    /// The features, to write; an error if the encoder still holds them.
+    /// The features, to write. A run that failed may have kept the encoder's hold on them: the
+    /// buffer is then copied first, so the instance runs on.
     fn view_mut(&mut self) -> Result<ArrayViewMutD<'_, f32>> {
-        Arc::get_mut(&mut self.0)
-            .context("the encoder still holds its input")?
-            .to_plain_array_view_mut::<f32>()
+        Arc::make_mut(&mut self.0).to_plain_array_view_mut::<f32>()
     }
 
     /// The features as the encoder's input, sharing the buffer.
