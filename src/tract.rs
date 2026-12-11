@@ -233,7 +233,7 @@ impl DfTract {
         let atten_lim = if atten_lim >= 100. {
             None
         } else if atten_lim < 0.01 {
-            log::warn!("Attenuation limit too strong. No noise reduction will be performed");
+            log::debug!("Attenuation limit below 0.01 dB: no noise reduction");
             Some(1.)
         } else {
             log::info!("Running with an attenuation limit of {:.0} dB", atten_lim);
@@ -338,7 +338,7 @@ impl DfTract {
         self.atten_lim = if lim >= 100. {
             None
         } else if lim < 0.01 {
-            log::warn!("Attenuation limit too strong. No noise reduction will be performed");
+            log::debug!("Attenuation limit below 0.01 dB: no noise reduction");
             Some(1.)
         } else {
             log::debug!("Setting attenuation limit to {:.1} dB", lim);
@@ -513,9 +513,7 @@ impl DfTract {
         debug_assert_eq!(noisy.len_of(Axis(0)), enh.len_of(Axis(0)));
         debug_assert_eq!(noisy.len_of(Axis(1)), enh.len_of(Axis(1)));
         debug_assert_eq!(noisy.len_of(Axis(1)), self.hop_size);
-        let (max_a, e) = noisy.iter().fold((0f32, 0f32), |acc, x| {
-            (acc.0.max(x.abs()), acc.1 + x.powi(2))
-        });
+        let e = noisy.iter().fold(0f32, |acc, x| acc + x.powi(2));
         let rms = e / noisy.len() as f32;
         if rms < 1e-7 {
             self.skip_counter += 1;
@@ -527,10 +525,6 @@ impl DfTract {
             enh.fill(0.);
             return Ok(-15.);
         }
-        if max_a > 0.9999 {
-            log::warn!("Possible clipping detected ({:.3}).", max_a)
-        }
-
         // Signal model: y = f(s + n) = f(x)
         // the oldest frames get the newest spectrum, so the buffers don't allocate
         let mut spec_y = self.rolling_spec_buf_y.pop_front().unwrap();
