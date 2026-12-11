@@ -1,29 +1,16 @@
 [package]
 name = "deep-filter-rt"
 version = "0.2.0"
-edition.workspace = true
-rust-version.workspace = true
+edition = "2024"
+# Upstream declares 1.96, its own toolchain at release, not a requirement: the crate builds and
+# passes its tests on 1.93.1, the toolchain trick-player pins (see NOTICE.md → This fork).
+rust-version = "1.93"
 description = "Real-time noise suppression with DeepFilterNet3: the inference part of DeepFilterNet's deep_filter, maintained and with the model embedded"
 authors = ["Hendrik Schröter", "Thomas Heck <t@b128.net>"]
-license.workspace = true
-repository.workspace = true
+license = "MIT OR Apache-2.0"
+repository = "https://gitlab.com/chpio/voice-filter"
 categories = ["multimedia::audio", "science"]
 keywords = ["audio", "noise-suppression", "deepfilternet", "denoising", "speech"]
-include = [
-    "/src/**/*",
-    "/tests/**/*",
-    "/models/**/*",
-    "/README.md",
-    "/CHANGELOG.md",
-    "/NOTICE.md",
-    "/LICENSE",
-    "/LICENSE-APACHE",
-    "/LICENSE-MIT",
-]
-
-# rust-ini's library is named `ini`, cargo-machete takes it for unused
-[package.metadata.cargo-machete]
-ignored = ["rust-ini"]
 
 [features]
 # logs the processing time per frame
